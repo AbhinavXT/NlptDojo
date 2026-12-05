@@ -3,7 +3,8 @@
 Android app for the [N5 Dojo](https://github.com/AbhinavXT/jlpt-dojo) JLPT trainer, offline. It shows the dojo page in a WebView and adds what a browser file can't do:
 
 - **Watch**: learn from anime and other videos. Pick a video plus its Japanese subtitles and get word-by-word romaji and furigana, dictionary forms, grammar notes and meanings (kuromoji + JMdict, bundled).
-- Japanese audio through the phone's text-to-speech.
+- Japanese (and English, for hands-free review prompts) audio through the phone's text-to-speech, with an end-of-speech signal so hands-free review and read-aloud can pace themselves.
+- The microphone for shadowing, the pitch accent drill and recordings (asked the first time you record).
 - The Android file picker for videos, subtitles and progress import. Export saves through the system save dialog.
 - Fullscreen video, Back button navigation, progress kept on the device.
 

@@ -1,12 +1,15 @@
 package com.abhinavxt.nlptdojo
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ApplicationInfo
 import android.net.Uri
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.ValueCallback
@@ -43,6 +46,15 @@ class MainActivity : ComponentActivity() {
     private var pendingSave: String? = null
     private var fullView: View? = null
     private var fullDone: WebChromeClient.CustomViewCallback? = null
+    private var ttsLang: Locale? = null
+    private var pendingMic: PermissionRequest? = null
+
+    // microphone for the page (shadowing, pitch accent drill, Say it recordings): ask once, then grant the WebView's request
+    private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        val req = pendingMic ?: return@registerForActivityResult
+        pendingMic = null
+        if (ok) req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) else req.deny()
+    }
 
     // <input type="file"> (Watch tab, progress import) goes through the system file picker
     private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -64,10 +76,17 @@ class MainActivity : ComponentActivity() {
     /** window.AndroidTTS: WebView has no speechSynthesis; the page bridges to this. */
     inner class TtsBridge {
         @JavascriptInterface fun ready() = ttsReady
-        @JavascriptInterface fun speak(text: String, rate: Float) {
-            tts?.setSpeechRate(rate)
-            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dojo")
+        @JavascriptInterface fun speak(text: String, rate: Float) = speakLang(text, rate, "ja")
+        /** lang "en" for English prompts (hands-free review), anything else Japanese. */
+        @JavascriptInterface fun speakLang(text: String, rate: Float, lang: String) {
+            val t = tts ?: return
+            val want = if (lang == "en") Locale.US else Locale.JAPANESE
+            if (want != ttsLang) { t.setLanguage(want); ttsLang = want }
+            t.setSpeechRate(rate)
+            t.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dojo")
         }
+        /** Lets the page wait until a phrase has been spoken (hands-free review, read-aloud). */
+        @JavascriptInterface fun isSpeaking() = tts?.isSpeaking == true
         @JavascriptInterface fun stop() { tts?.stop() }
     }
 
@@ -100,6 +119,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
             webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(request: PermissionRequest) {
+                    runOnUiThread {
+                        if (!request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)) { request.deny(); return@runOnUiThread }
+                        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                        else { pendingMic?.deny(); pendingMic = request; askMic.launch(Manifest.permission.RECORD_AUDIO) }
+                    }
+                }
+
                 // fullscreen video (Watch tab)
                 override fun onShowCustomView(view: View, cb: CustomViewCallback) {
                     fullView = view; fullDone = cb
@@ -129,6 +156,7 @@ class MainActivity : ComponentActivity() {
         tts = TextToSpeech(this) { status ->
             ttsReady = status == TextToSpeech.SUCCESS &&
                 (tts?.setLanguage(Locale.JAPANESE) ?: TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE
+            ttsLang = Locale.JAPANESE
             if (ttsReady) web.post { web.evaluateJavascript("window.speechSynthesis && speechSynthesis.onvoiceschanged && speechSynthesis.onvoiceschanged()", null) }
         }
         setContent {
