@@ -1,0 +1,160 @@
+package com.abhinavxt.nlptdojo
+
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.net.Uri
+import android.os.Bundle
+import android.speech.tts.TextToSpeech
+import android.webkit.JavascriptInterface
+import android.view.View
+import android.view.ViewGroup
+import android.webkit.ValueCallback
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.widget.FrameLayout
+import android.webkit.WebChromeClient
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Scaffold
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.abhinavxt.nlptdojo.ui.theme.NlptDojoTheme
+import java.io.IOException
+import java.util.Locale
+
+/** Hosts the offline N5 Dojo page (assets/n5-dojo.html) in a WebView. Progress lives in the WebView's localStorage.
+ *  Assets are served from https://appassets.androidplatform.net (a real origin), so the Watch dictionary can be fetched. */
+class MainActivity : ComponentActivity() {
+    private lateinit var web: WebView
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var pendingFiles: ValueCallback<Array<Uri>>? = null
+    private var pendingSave: String? = null
+    private var fullView: View? = null
+    private var fullDone: WebChromeClient.CustomViewCallback? = null
+
+    // <input type="file"> (Watch tab, progress import) goes through the system file picker
+    private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        pendingFiles?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+        pendingFiles = null
+    }
+
+    // progress export: the page hands over the JSON, the user picks where to save it
+    private val saveFile = registerForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        val text = pendingSave; pendingSave = null
+        if (uri != null && text != null) contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray()) }
+    }
+
+    /** window.AndroidApp: things the WebView can't do itself. */
+    inner class AppBridge {
+        @JavascriptInterface fun saveFile(name: String, text: String) { runOnUiThread { pendingSave = text; saveFile.launch(name) } }
+    }
+
+    /** window.AndroidTTS: WebView has no speechSynthesis; the page bridges to this. */
+    inner class TtsBridge {
+        @JavascriptInterface fun ready() = ttsReady
+        @JavascriptInterface fun speak(text: String, rate: Float) {
+            tts?.setSpeechRate(rate)
+            tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "dojo")
+        }
+        @JavascriptInterface fun stop() { tts?.stop() }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
+        // debug builds: inspect the page from desktop Chrome at chrome://inspect
+        WebView.setWebContentsDebuggingEnabled(applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0)
+        web = WebView(this).apply {
+            // without explicit MATCH_PARENT the page sees a 0-height viewport, so CSS vh units resolve to 0
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            addJavascriptInterface(TtsBridge(), "AndroidTTS")
+            addJavascriptInterface(AppBridge(), "AndroidApp")
+            webViewClient = object : WebViewClient() {
+                // only the bundled page runs in here (it has the JS bridges); any web link opens in the browser
+                override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
+                    if (req.url.host == HOST) return false
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, req.url)) }
+                    return true
+                }
+                override fun shouldInterceptRequest(v: WebView, req: WebResourceRequest): WebResourceResponse? {
+                    if (req.url.host != HOST) return null
+                    val path = req.url.path.orEmpty().trimStart('/').replace(Regex("\\.dat\\.gz$"), ".dat.kgz") // see syncDojo in build.gradle.kts
+                    return try { WebResourceResponse(mime(path), null, assets.open(path)) }
+                    catch (e: IOException) { WebResourceResponse("text/plain", null, 404, "Not Found", null, null) }
+                }
+            }
+            webChromeClient = object : WebChromeClient() {
+                // fullscreen video (Watch tab)
+                override fun onShowCustomView(view: View, cb: CustomViewCallback) {
+                    fullView = view; fullDone = cb
+                    (window.decorView as ViewGroup).addView(view, FrameLayout.LayoutParams(-1, -1))
+                    WindowCompat.getInsetsController(window, view).apply {
+                        hide(WindowInsetsCompat.Type.systemBars())
+                        systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    }
+                }
+                override fun onHideCustomView() {
+                    (window.decorView as ViewGroup).removeView(fullView ?: return)
+                    WindowCompat.getInsetsController(window, web).show(WindowInsetsCompat.Type.systemBars())
+                    fullDone?.onCustomViewHidden(); fullView = null; fullDone = null
+                }
+
+                override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
+                    pendingFiles?.onReceiveValue(null)
+                    pendingFiles = cb
+                    // accept=".srt,.ass" aren't MIME types, so p.createIntent() would grey out subtitle files
+                    val type = if (p.acceptTypes.any { it.startsWith("video/") }) "video/*" else "*/*"
+                    val pick = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type)
+                    return try { pickFiles.launch(pick); true } catch (e: Exception) { pendingFiles = null; false }
+                }
+            }
+            if (savedInstanceState != null) restoreState(savedInstanceState) else loadUrl("https://$HOST/n5-dojo.html")
+        }
+        tts = TextToSpeech(this) { status ->
+            ttsReady = status == TextToSpeech.SUCCESS &&
+                (tts?.setLanguage(Locale.JAPANESE) ?: TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE
+            if (ttsReady) web.post { web.evaluateJavascript("window.speechSynthesis && speechSynthesis.onvoiceschanged && speechSynthesis.onvoiceschanged()", null) }
+        }
+        setContent {
+            NlptDojoTheme {
+                Scaffold(modifier = Modifier.fillMaxSize()) { inner ->
+                    BackHandler { if (fullView != null) web.webChromeClient?.onHideCustomView() else if (web.canGoBack()) web.goBack() else finish() }
+                    AndroidView(factory = { web }, modifier = Modifier.padding(inner).fillMaxSize())
+                }
+            }
+        }
+    }
+
+    private fun mime(path: String) = when (path.substringAfterLast('.')) {
+        "html" -> "text/html"; "js" -> "text/javascript"; "json" -> "application/json"; else -> "application/octet-stream"
+    }
+
+    companion object { const val HOST = "appassets.androidplatform.net" }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        web.saveState(outState)
+    }
+
+    override fun onDestroy() {
+        tts?.shutdown()
+        web.destroy()
+        super.onDestroy()
+    }
+}
