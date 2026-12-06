@@ -152,13 +152,16 @@ class MainActivity : ComponentActivity() {
                 override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {
                     pendingFiles?.onReceiveValue(null)
                     pendingFiles = cb
-                    // accept=".srt,.ass" aren't MIME types, so p.createIntent() would grey out subtitle files
-                    val type = when {
-                        p.acceptTypes.any { it.startsWith("video/") } -> "video/*"
-                        p.acceptTypes.isNotEmpty() && p.acceptTypes.all { it.startsWith("image/") } -> "image/*"
-                        else -> "*/*"
+                    // accept=".srt,.ass" aren't MIME types, so p.createIntent() would grey out subtitle files.
+                    // OPEN_DOCUMENT, not GET_CONTENT: on Android 13+ GET_CONTENT for video/image opens the photo picker,
+                    // which hides folders and file names and hands over files renamed to digits (1000000028.mp4).
+                    val mimes = when {
+                        p.acceptTypes.any { it.startsWith("video/") } -> arrayOf("video/*", "application/x-matroska")
+                        p.acceptTypes.isNotEmpty() && p.acceptTypes.all { it.startsWith("image/") } -> arrayOf("image/*")
+                        else -> null
                     }
-                    val pick = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type)
+                    val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                    if (mimes != null) pick.putExtra(Intent.EXTRA_MIME_TYPES, mimes)
                     if (p.mode == FileChooserParams.MODE_OPEN_MULTIPLE) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     return try { pickFiles.launch(pick); true } catch (e: Exception) { pendingFiles = null; false }
                 }
