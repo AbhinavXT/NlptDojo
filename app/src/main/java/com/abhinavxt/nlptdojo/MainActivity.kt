@@ -48,6 +48,7 @@ class MainActivity : ComponentActivity() {
     private var fullDone: WebChromeClient.CustomViewCallback? = null
     private var ttsLang: Locale? = null
     private var pendingMic: PermissionRequest? = null
+    @Volatile private var pendingShare: String? = null
 
     // microphone for the page (shadowing, pitch accent drill, Say it recordings): ask once, then grant the WebView's request
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
@@ -58,7 +59,11 @@ class MainActivity : ComponentActivity() {
 
     // <input type="file"> (Watch tab, progress import) goes through the system file picker
     private val pickFiles = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
-        pendingFiles?.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+        // several files (a book's page images) come back as clipData; parseResult only reads one
+        val clip = r.data?.clipData
+        val uris = if (r.resultCode == RESULT_OK && clip != null) Array(clip.itemCount) { clip.getItemAt(it).uri }
+                   else WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data)
+        pendingFiles?.onReceiveValue(uris)
         pendingFiles = null
     }
 
@@ -71,6 +76,8 @@ class MainActivity : ComponentActivity() {
     /** window.AndroidApp: things the WebView can't do itself. */
     inner class AppBridge {
         @JavascriptInterface fun saveFile(name: String, text: String) { runOnUiThread { pendingSave = text; saveFile.launch(name) } }
+        /** Text shared into the app (Share → N5 Dojo), as JSON {title, text}; handed over once. */
+        @JavascriptInterface fun takeShared(): String? { val s = pendingShare; pendingShare = null; return s }
     }
 
     /** window.AndroidTTS: WebView has no speechSynthesis; the page bridges to this. */
@@ -146,13 +153,19 @@ class MainActivity : ComponentActivity() {
                     pendingFiles?.onReceiveValue(null)
                     pendingFiles = cb
                     // accept=".srt,.ass" aren't MIME types, so p.createIntent() would grey out subtitle files
-                    val type = if (p.acceptTypes.any { it.startsWith("video/") }) "video/*" else "*/*"
+                    val type = when {
+                        p.acceptTypes.any { it.startsWith("video/") } -> "video/*"
+                        p.acceptTypes.isNotEmpty() && p.acceptTypes.all { it.startsWith("image/") } -> "image/*"
+                        else -> "*/*"
+                    }
                     val pick = Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE).setType(type)
+                    if (p.mode == FileChooserParams.MODE_OPEN_MULTIPLE) pick.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     return try { pickFiles.launch(pick); true } catch (e: Exception) { pendingFiles = null; false }
                 }
             }
             if (savedInstanceState != null) restoreState(savedInstanceState) else loadUrl("https://$HOST/n5-dojo.html")
         }
+        takeShare(intent)
         tts = TextToSpeech(this) { status ->
             ttsReady = status == TextToSpeech.SUCCESS &&
                 (tts?.setLanguage(Locale.JAPANESE) ?: TextToSpeech.LANG_NOT_SUPPORTED) >= TextToSpeech.LANG_AVAILABLE
@@ -167,6 +180,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    /** Keep shared text for the page; it picks it up on load (takeShared) or right away via dojoShared(). */
+    private fun takeShare(i: Intent?): Boolean {
+        if (i?.action != Intent.ACTION_SEND) return false
+        val text = i.getStringExtra(Intent.EXTRA_TEXT) ?: return false
+        pendingShare = org.json.JSONObject().put("title", i.getStringExtra(Intent.EXTRA_SUBJECT) ?: "").put("text", text).toString()
+        return true
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (takeShare(intent)) web.evaluateJavascript("window.dojoShared && dojoShared()", null)
     }
 
     private fun mime(path: String) = when (path.substringAfterLast('.')) {
