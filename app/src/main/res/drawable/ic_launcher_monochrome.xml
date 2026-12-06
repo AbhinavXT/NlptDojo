@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- N5 Dojo icon: torii gate before a rising sun (same art as jlpt-dojo n5-dojo/src/icons/icon-maskable.svg). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <group android:translateX="6.640" android:translateY="6.640" android:scaleX="0.185" android:scaleY="0.185">
+        <path android:fillColor="#FF000000" android:pathData="M96,150 Q140,172 256,174 Q372,172 416,150 L406,186 Q370,198 256,200 Q142,198 106,186 Z M140,198h232v14h-232z M148,252h216v18h-216z M248,210h16v44h-16z M177,210 L197,210 L203,396 L169,396 Z M315,210 L335,210 L343,396 L309,396 Z M163,392h46v12h-46z M303,392h46v12h-46z" />
+        <path android:pathData="M128,428 H384" android:strokeColor="#FF000000" android:strokeAlpha="1" android:strokeWidth="7" android:strokeLineCap="round" />
+        <path android:pathData="M184,452 H328" android:strokeColor="#FF000000" android:strokeAlpha="1" android:strokeWidth="6" android:strokeLineCap="round" />
+    </group>
+</vector>
